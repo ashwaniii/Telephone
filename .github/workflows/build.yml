@@ -40,11 +40,16 @@ jobs:
             ThirdParty/LibreSSL/share
             ThirdParty/PJSIP/include
             ThirdParty/PJSIP/lib
-          key: ${{ runner.os }}-thirdparty-v1-${{ hashFiles('ThirdParty/PJSIP/patches/**', '.github/workflows/build.yml') }}
+          key: ${{ runner.os }}-thirdparty-v1-${{ hashFiles('ThirdParty/PJSIP/patches/**') }}
+          restore-keys: |
+            ${{ runner.os }}-thirdparty-v1-
 
       - name: Build Opus, LibreSSL, and PJSIP
-        if: steps.cache-thirdparty.outputs.cache-hit != 'true'
         run: |
+          if [ -f "${GITHUB_WORKSPACE}/ThirdParty/PJSIP/lib/libpjsua-arm-apple-darwin.a" ]; then
+            echo "ThirdParty dependencies restored from cache."
+            exit 0
+          fi
           set -euo pipefail
           DEPS_DIR="/tmp/telephone-deps"
           mkdir -p "${DEPS_DIR}"
@@ -151,24 +156,37 @@ jobs:
           fi
           lipo -info "${APP_PATH}/Contents/MacOS/Telephone"
 
-      - name: Package Telephone.app
+      - name: Package Telephone.app (ZIP and DMG)
         run: |
+          set -euo pipefail
           ditto -c -k --keepParent \
             build/DerivedData/Build/Products/Release/Telephone.app \
             Telephone-macOS.zip
+          mkdir -p dmg-staging
+          ditto build/DerivedData/Build/Products/Release/Telephone.app dmg-staging/Telephone.app
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "Telephone" -srcfolder dmg-staging -ov -format UDZO Telephone.dmg
+          rm -rf dmg-staging
 
-      - name: Upload build artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Telephone-macOS
-          path: Telephone-macOS.zip
+          path: |
+            Telephone-macOS.zip
+            Telephone.dmg
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" Telephone-macOS.zip \
-            --title "Telephone ${GITHUB_REF_NAME}" \
-            --notes "Ad-hoc signed universal (arm64 + x86_64) build for macOS 15.6+. If macOS Gatekeeper blocks the downloaded app on first launch, run \`xattr -dr com.apple.quarantine Telephone.app\` or allow it in System Settings -> Privacy & Security." \
-            --clobber
+          set -euo pipefail
+          NOTES="Ad-hoc signed universal (arm64 + x86_64) build for macOS 15.6+. If macOS Gatekeeper blocks the downloaded app on first launch, run \`xattr -dr com.apple.quarantine /Applications/Telephone.app\` or allow it in System Settings -> Privacy & Security."
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" Telephone.dmg Telephone-macOS.zip --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" Telephone.dmg Telephone-macOS.zip \
+              --title "Telephone ${GITHUB_REF_NAME}" \
+              --notes "${NOTES}"
+          fi
