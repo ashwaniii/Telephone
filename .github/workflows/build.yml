@@ -56,6 +56,8 @@ jobs:
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/ThirdParty/Opus" \
             --disable-shared \
+            --disable-rtcd \
+            --disable-intrinsics \
             CFLAGS='-arch arm64 -arch x86_64 -Os -mmacosx-version-min=15.6'
           make -j"$(sysctl -n hw.ncpu)"
           make install
@@ -68,6 +70,7 @@ jobs:
           ./configure \
             --prefix="${GITHUB_WORKSPACE}/ThirdParty/LibreSSL" \
             --disable-shared \
+            --disable-asm \
             CFLAGS='-arch arm64 -arch x86_64 -Os -mmacosx-version-min=15.6'
           make -j"$(sysctl -n hw.ncpu)"
           make install
