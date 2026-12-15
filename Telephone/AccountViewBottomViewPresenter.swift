@@ -4,6 +4,7 @@
 //
 //  Copyright © 2008-2016 Alexey Kuznetsov
 //  Copyright © 2016-2022 64 Characters
+//  Modified on 2026-12-15: Explicitly hide Show More button when bottom bar is collapsed.
 //
 //  Telephone is free software: you can redistribute it and/or modify
 //  it under the terms of the GNU General Public License as published by
@@ -34,14 +35,17 @@ final class AccountViewBottomViewPresenter: NSObject {
 
     @objc func hideWithoutAnimation() {
         constraint.constant = 0
+        button.isHidden = true
     }
 
     private func show() {
+        button.isHidden = false
         constraint.animator().constant = height
     }
 
     private func hide() {
         constraint.animator().constant = 0
+        button.isHidden = true
     }
 }
 

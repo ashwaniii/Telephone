@@ -1,0 +1,163 @@
+name: Build & Release Telephone
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Cache ThirdParty dependencies
+        id: cache-thirdparty
+        uses: actions/cache@v4
+        with:
+          path: |
+            ThirdParty/Opus
+            ThirdParty/LibreSSL/include
+            ThirdParty/LibreSSL/lib
+            ThirdParty/LibreSSL/share
+            ThirdParty/PJSIP/include
+            ThirdParty/PJSIP/lib
+          key: ${{ runner.os }}-thirdparty-v1-${{ hashFiles('ThirdParty/PJSIP/patches/**', '.github/workflows/build.yml') }}
+
+      - name: Build Opus, LibreSSL, and PJSIP
+        if: steps.cache-thirdparty.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          DEPS_DIR="/tmp/telephone-deps"
+          mkdir -p "${DEPS_DIR}"
+
+          # 1. Opus 1.3.1
+          curl -fL -o "${DEPS_DIR}/opus-1.3.1.tar.gz" https://archive.mozilla.org/pub/opus/opus-1.3.1.tar.gz
+          tar xzf "${DEPS_DIR}/opus-1.3.1.tar.gz" -C "${DEPS_DIR}"
+          pushd "${DEPS_DIR}/opus-1.3.1"
+          ./configure \
+            --prefix="${GITHUB_WORKSPACE}/ThirdParty/Opus" \
+            --disable-shared \
+            CFLAGS='-arch arm64 -arch x86_64 -Os -mmacosx-version-min=15.6'
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          popd
+
+          # 2. LibreSSL 3.1.5
+          curl -fL -o "${DEPS_DIR}/libressl-3.1.5.tar.gz" https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-3.1.5.tar.gz
+          tar xzf "${DEPS_DIR}/libressl-3.1.5.tar.gz" -C "${DEPS_DIR}"
+          pushd "${DEPS_DIR}/libressl-3.1.5"
+          ./configure \
+            --prefix="${GITHUB_WORKSPACE}/ThirdParty/LibreSSL" \
+            --disable-shared \
+            CFLAGS='-arch arm64 -arch x86_64 -Os -mmacosx-version-min=15.6'
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          popd
+
+          # 3. PJSIP 2.10
+          curl -fL -o "${DEPS_DIR}/pjproject-2.10.tar.gz" https://codeload.github.com/pjsip/pjproject/tar.gz/2.10
+          tar xzf "${DEPS_DIR}/pjproject-2.10.tar.gz" -C "${DEPS_DIR}"
+          pushd "${DEPS_DIR}/pjproject-2.10"
+          cat <<'EOF' > pjlib/include/pj/config_site.h
+          #define PJSIP_DONT_SWITCH_TO_TCP 1
+          #define PJSUA_MAX_ACC 32
+          #define PJMEDIA_RTP_PT_TELEPHONE_EVENTS 101
+          #define PJ_DNS_MAX_IP_IN_A_REC 32
+          #define PJ_DNS_SRV_MAX_ADDR 32
+          #define PJSIP_MAX_RESOLVED_ADDRESSES 32
+          #define PJ_HAS_IPV6 1
+          EOF
+          patch -p0 -i "${GITHUB_WORKSPACE}/ThirdParty/PJSIP/patches/sock_qos_darwin.patch"
+          patch -p0 -i "${GITHUB_WORKSPACE}/ThirdParty/PJSIP/patches/os_core_unix.patch"
+          patch -p0 -i "${GITHUB_WORKSPACE}/ThirdParty/PJSIP/patches/coreaudio_dev.patch"
+          ./configure \
+            --prefix="${GITHUB_WORKSPACE}/ThirdParty/PJSIP" \
+            --with-opus="${GITHUB_WORKSPACE}/ThirdParty/Opus" \
+            --with-ssl="${GITHUB_WORKSPACE}/ThirdParty/LibreSSL" \
+            --disable-video \
+            --disable-libyuv \
+            --disable-libwebrtc \
+            --host=arm-apple-darwin \
+            CFLAGS='-arch arm64 -arch x86_64 -Os -DNDEBUG -mmacosx-version-min=15.6' \
+            CXXFLAGS='-arch arm64 -arch x86_64 -Os -DNDEBUG -mmacosx-version-min=15.6'
+          make lib
+          make install
+          popd
+
+          rm -rf "${DEPS_DIR}"
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test \
+            -project Telephone.xcodeproj \
+            -scheme UseCasesTests \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_HARDENED_RUNTIME=NO
+
+      - name: Build Telephone (Release Universal)
+        run: |
+          # Ad-hoc signing requires ENABLE_HARDENED_RUNTIME=NO so dyld does not
+          # reject embedded frameworks (Domain.framework / UseCases.framework)
+          # for having no Team ID.
+          xcodebuild build \
+            -project Telephone.xcodeproj \
+            -scheme Telephone \
+            -configuration Release \
+            -derivedDataPath build/DerivedData \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_HARDENED_RUNTIME=NO
+
+      - name: Verify app bundle and frameworks
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Release/Telephone.app"
+          test -f "${APP_PATH}/Contents/Frameworks/Domain.framework/Versions/A/Domain"
+          test -f "${APP_PATH}/Contents/Frameworks/UseCases.framework/Versions/A/UseCases"
+          codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
+          SIGN_INFO="$(codesign -dv "${APP_PATH}" 2>&1)"
+          echo "${SIGN_INFO}"
+          if echo "${SIGN_INFO}" | grep -q "Signature=adhoc" && echo "${SIGN_INFO}" | grep -q "(.*runtime"; then
+            echo "ERROR: Ad-hoc build has Hardened Runtime enabled, which causes dyld framework load failures."
+            exit 1
+          fi
+          lipo -info "${APP_PATH}/Contents/MacOS/Telephone"
+
+      - name: Package Telephone.app
+        run: |
+          ditto -c -k --keepParent \
+            build/DerivedData/Build/Products/Release/Telephone.app \
+            Telephone-macOS.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Telephone-macOS
+          path: Telephone-macOS.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" Telephone-macOS.zip \
+            --title "Telephone ${GITHUB_REF_NAME}" \
+            --notes "Ad-hoc signed universal (arm64 + x86_64) build for macOS 15.6+. If macOS Gatekeeper blocks the downloaded app on first launch, run \`xattr -dr com.apple.quarantine Telephone.app\` or allow it in System Settings -> Privacy & Security." \
+            --clobber

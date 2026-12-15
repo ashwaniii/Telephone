@@ -4,6 +4,7 @@
 //
 //  Copyright © 2008-2016 Alexey Kuznetsov
 //  Copyright © 2016-2022 64 Characters
+//  Modified on 2026-12-15: Enabled full features via local UnlockedReceipt.
 //
 //  Telephone is free software: you can redistribute it and/or modify
 //  it under the terms of the GNU General Public License as published by
@@ -80,7 +81,7 @@ final class CompositionRoot: NSObject {
             delegate: userAgent
         )
 
-        let receipt = StoreKitTransactionReceipt()
+        let receipt = UnlockedReceipt()
 
         let storeEventTargets = StoreEventTargets(targets: [ObjCStoreEventTargetAdapter(target: storeEventTarget)])
 
@@ -261,5 +262,11 @@ final class CompositionRoot: NSObject {
         accountControllers = AccountControllers()
 
         nameServers = NameServers(bundle: Bundle.main, target: nameServersChangeEventTarget)
+    }
+}
+
+private final class UnlockedReceipt: Receipt {
+    func isValid() async -> Bool {
+        true
     }
 }
