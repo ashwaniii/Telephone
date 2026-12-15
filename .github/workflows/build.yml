@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -22,6 +22,7 @@ jobs:
 
       - name: Select Xcode 26+
         run: |
+          ls -d /Applications/Xcode*.app
           XCODE_APP="$(ls -d /Applications/Xcode_26*.app /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "${XCODE_APP}" ]; then
             sudo xcode-select -s "${XCODE_APP}/Contents/Developer"
@@ -96,6 +97,8 @@ jobs:
             --disable-libyuv \
             --disable-libwebrtc \
             --host=arm-apple-darwin \
+            CC=clang \
+            CXX=clang++ \
             CFLAGS='-arch arm64 -arch x86_64 -Os -DNDEBUG -mmacosx-version-min=15.6' \
             CXXFLAGS='-arch arm64 -arch x86_64 -Os -DNDEBUG -mmacosx-version-min=15.6'
           make lib
